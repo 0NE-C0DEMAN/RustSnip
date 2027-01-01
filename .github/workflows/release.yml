@@ -1,0 +1,61 @@
+name: CI & Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust GNU toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+          toolchain: stable-x86_64-pc-windows-gnu
+
+      - name: Run unit and architecture tests
+        run: cargo test --locked
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Prepare release artifacts
+        shell: pwsh
+        run: |
+          $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "dev-$($env:GITHUB_SHA.Substring(0, 7))" }
+          New-Item -ItemType Directory -Force -Path release-artifacts | Out-Null
+          $outExe = "release-artifacts/RustSnip-$tag-x64.exe"
+          Copy-Item "target/release/RustSnip.exe" $outExe
+          Copy-Item "installer/Install-RustSnip.ps1" "release-artifacts/Install-RustSnip.ps1"
+          $hash = (Get-FileHash $outExe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  RustSnip-$tag-x64.exe" | Set-Content -Encoding utf8 "release-artifacts/SHA256SUMS.txt"
+          Get-Item $outExe | Select-Object Name, Length
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustsnip-windows-x64
+          path: release-artifacts/*
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          gh release create $tag `
+            release-artifacts/* `
+            --title "RustSnip $tag" `
+            --generate-notes
