@@ -30,7 +30,7 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked
 
-      - name: Prepare release artifacts
+      - name: Prepare release artifacts and MSIX package
         shell: pwsh
         run: |
           $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "dev-$($env:GITHUB_SHA.Substring(0, 7))" }
@@ -38,9 +38,27 @@ jobs:
           $outExe = "release-artifacts/RustSnip-$tag-x64.exe"
           Copy-Item "target/release/RustSnip.exe" $outExe
           Copy-Item "installer/Install-RustSnip.ps1" "release-artifacts/Install-RustSnip.ps1"
-          $hash = (Get-FileHash $outExe -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  RustSnip-$tag-x64.exe" | Set-Content -Encoding utf8 "release-artifacts/SHA256SUMS.txt"
-          Get-Item $outExe | Select-Object Name, Length
+
+          # Stage and pack MSIX for Microsoft Store submission using Windows SDK MakeAppx.exe
+          $msixStage = "msix-stage"
+          New-Item -ItemType Directory -Force -Path "$msixStage/Assets" | Out-Null
+          Copy-Item "packaging/msix/AppxManifest.xml" "$msixStage/AppxManifest.xml"
+          Copy-Item "packaging/msix/Assets/*.png" "$msixStage/Assets/"
+          Copy-Item "target/release/RustSnip.exe" "$msixStage/RustSnip.exe"
+
+          $makeAppx = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\makeappx.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $makeAppx) { throw "MakeAppx.exe not found on windows-latest runner" }
+          $outMsix = "release-artifacts/RustSnip-$tag-x64.msix"
+          & $makeAppx.FullName pack /d $msixStage /p $outMsix /o
+          if ($LASTEXITCODE -ne 0) { throw "MakeAppx pack failed with exit code $LASTEXITCODE" }
+
+          $exeHash = (Get-FileHash $outExe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $msixHash = (Get-FileHash $outMsix -Algorithm SHA256).Hash.ToLowerInvariant()
+          @(
+            "$exeHash  RustSnip-$tag-x64.exe"
+            "$msixHash  RustSnip-$tag-x64.msix"
+          ) | Set-Content -Encoding utf8 "release-artifacts/SHA256SUMS.txt"
+          Get-ChildItem release-artifacts | Select-Object Name, Length
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
